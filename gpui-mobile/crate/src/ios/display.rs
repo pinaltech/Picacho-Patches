@@ -8,13 +8,25 @@ use gpui::{px, size, Bounds, DisplayId, Pixels, PlatformDisplay};
 use objc2::{class, msg_send};
 
 use super::cg_types::ObjcCGRect;
+use std::time::Duration;
 use uuid::Uuid;
 
 /// Represents an iOS display (UIScreen).
 #[derive(Debug)]
 pub(crate) struct IosDisplay {
-    /// The UIScreen object
+    /// The UIScreen object, retained: GPUI may keep a display after its
+    /// screen was disconnected (an external display unplugged).
     screen: *mut objc2::runtime::AnyObject,
+}
+
+impl Drop for IosDisplay {
+    fn drop(&mut self) {
+        if !self.screen.is_null() {
+            unsafe {
+                let _: () = msg_send![self.screen, release];
+            }
+        }
+    }
 }
 
 unsafe impl Send for IosDisplay {}
@@ -25,6 +37,26 @@ impl IosDisplay {
     pub fn main() -> Self {
         unsafe {
             let screen: *mut objc2::runtime::AnyObject = msg_send![class!(UIScreen), mainScreen];
+            Self::retaining(screen)
+        }
+    }
+
+    /// The display of `screen` (a UIScreen), or the main screen's for null.
+    pub fn for_screen(screen: *mut objc2::runtime::AnyObject) -> Self {
+        if screen.is_null() {
+            Self::main()
+        } else {
+            Self::retaining(screen)
+        }
+    }
+
+    /// Holds `screen` (null stays null: every message to it is a no-op).
+    fn retaining(screen: *mut objc2::runtime::AnyObject) -> Self {
+        if screen.is_null() {
+            return Self { screen };
+        }
+        unsafe {
+            let screen: *mut objc2::runtime::AnyObject = msg_send![screen, retain];
             Self { screen }
         }
     }
@@ -37,7 +69,7 @@ impl IosDisplay {
 
             (0..count).map(move |i| {
                 let screen: *mut objc2::runtime::AnyObject = msg_send![screens, objectAtIndex: i];
-                Self { screen }
+                Self::retaining(screen)
             })
         }
     }
@@ -65,6 +97,12 @@ impl IosDisplay {
 }
 
 impl PlatformDisplay for IosDisplay {
+    fn refresh_interval(&self) -> Option<Duration> {
+        // ProMotion screens report 120; frames follow CADisplayLink either way.
+        let fps: isize = unsafe { msg_send![self.screen, maximumFramesPerSecond] };
+        (fps > 0).then(|| Duration::from_secs_f64(1.0 / fps as f64))
+    }
+
     fn id(&self) -> DisplayId {
         // iOS doesn't have display IDs like macOS, so we use the screen pointer as an ID
         DisplayId::new(self.screen as u64)
@@ -94,11 +132,5 @@ impl PlatformDisplay for IosDisplay {
             origin: Default::default(),
             size: size(px(bounds.width as f32), px(bounds.height as f32)),
         }
-    }
-
-    fn refresh_interval(&self) -> Option<std::time::Duration> {
-        // ProMotion screens report 120; frames follow CADisplayLink either way.
-        let fps: isize = unsafe { msg_send![self.screen, maximumFramesPerSecond] };
-        (fps > 0).then(|| std::time::Duration::from_secs_f64(1.0 / fps as f64))
     }
 }

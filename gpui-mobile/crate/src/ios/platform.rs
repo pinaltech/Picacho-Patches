@@ -8,14 +8,15 @@
 //! - Touch-based input instead of mouse
 //! - System keyboard handling differs significantly
 
-use super::{IosDispatcher, IosDisplay, IosWindow};
+use super::{IosDispatcher, IosDisplay, IosPlatformWindow, IosWindow};
 use anyhow::anyhow;
 use futures::channel::oneshot;
 use gpui::{
     Action, ActivityGuard, AnyWindowHandle, BackgroundExecutor, ClipboardItem, CursorStyle,
-    DummyKeyboardMapper, ForegroundExecutor, Keymap, Menu, MenuItem, PathPromptOptions, Platform,
-    PlatformDisplay, PlatformKeyboardLayout, PlatformKeyboardMapper, PlatformTextSystem,
-    PlatformWindow, Result, Task, ThermalState, WindowAppearance, WindowParams,
+    DummyKeyboardMapper, ForegroundExecutor, Keymap, Menu, MenuItem, OperatingSystem,
+    PathPromptOptions, Platform, PlatformDisplay, PlatformInfo, PlatformKeyboardLayout,
+    PlatformKeyboardMapper, PlatformTarget, PlatformTextSystem, PlatformWindow, Result, Task,
+    ThermalState, WindowAppearance, WindowParams,
 };
 use objc2::runtime::AnyObject;
 use objc2::{class, msg_send};
@@ -76,15 +77,15 @@ impl PlatformKeyboardLayout for IosKeyboardLayout {
 }
 
 impl Platform for IosPlatform {
-    fn platform_info(&self) -> gpui::PlatformInfo {
-        gpui::PlatformInfo {
-            os: gpui::OperatingSystem::Ios,
-            target: gpui::PlatformTarget::Native,
+    fn platform_info(&self) -> PlatformInfo {
+        PlatformInfo {
+            os: OperatingSystem::Ios,
+            target: PlatformTarget::Native,
         }
     }
 
-    fn on_displays_changed(&self, _callback: Box<dyn FnMut()>) {
-        // The app's window stays on the device's screen.
+    fn on_displays_changed(&self, _: Box<dyn FnMut() + 'static>) {
+        // No-op on iOS
     }
 
     fn background_executor(&self) -> BackgroundExecutor {
@@ -162,9 +163,20 @@ impl Platform for IosPlatform {
     }
 
     fn active_window(&self) -> Option<AnyWindowHandle> {
-        // iOS typically has one active window
-        // This would need to track the current key window
-        None
+        // The window in front: the active one that became so last (in
+        // Stage Manager several scenes are on screen; one is key).
+        super::ffi::windows()
+            .into_iter()
+            .filter(|w| w.is_active_now())
+            .max_by_key(|w| w.activation_serial())
+            .map(|w| w.handle())
+    }
+
+    fn window_stack(&self) -> Option<Vec<AnyWindowHandle>> {
+        // Most recently active first.
+        let mut windows = super::ffi::windows();
+        windows.sort_by_key(|w| std::cmp::Reverse(w.activation_serial()));
+        Some(windows.into_iter().map(|w| w.handle()).collect())
     }
 
     fn open_window(
@@ -172,17 +184,18 @@ impl Platform for IosPlatform {
         handle: AnyWindowHandle,
         options: WindowParams,
     ) -> anyhow::Result<Box<dyn PlatformWindow>> {
-        let window = Box::new(IosWindow::new(handle, options)?);
+        let window = std::rc::Rc::new(IosWindow::new(handle, options)?);
         // Register the window with FFI layer so Objective-C can access it for rendering
-        window.register_with_ffi();
-        Ok(window)
+        IosWindow::register(&window);
+        // The host finds it a scene (deferring: GPUI is opening it now).
+        super::ffi::host_opened(&window);
+        Ok(Box::new(IosPlatformWindow(window)))
     }
 
     fn window_appearance(&self) -> WindowAppearance {
         unsafe {
             let style: i64 = {
-                let app: *mut AnyObject = msg_send![class!(UIApplication), sharedApplication];
-                let key_window: *mut AnyObject = msg_send![app, keyWindow];
+                let key_window = super::util::key_window();
                 if key_window.is_null() {
                     return WindowAppearance::Light;
                 }
@@ -200,8 +213,8 @@ impl Platform for IosPlatform {
 
     fn open_url(&self, url: &str) {
         unsafe {
-            let url_string: *mut AnyObject =
-                msg_send![class!(NSString), stringWithUTF8String: url.as_ptr()];
+            // Rust strings carry no NUL: from their bytes and length.
+            let url_string = super::util::nsstring(url);
             let url: *mut AnyObject = msg_send![class!(NSURL), URLWithString: url_string];
             let app: *mut AnyObject = msg_send![class!(UIApplication), sharedApplication];
             let _: () = msg_send![app, openURL: url, options: std::ptr::null::<AnyObject>(), completionHandler: std::ptr::null::<AnyObject>()];
@@ -321,8 +334,8 @@ impl Platform for IosPlatform {
         unsafe {
             let pasteboard: *mut AnyObject = msg_send![class!(UIPasteboard), generalPasteboard];
             if let Some(text) = item.text() {
-                let ns_string: *mut AnyObject =
-                    msg_send![class!(NSString), stringWithUTF8String: text.as_ptr()];
+                // Rust strings carry no NUL: from their bytes and length.
+                let ns_string = super::util::nsstring(&text);
                 let _: () = msg_send![pasteboard, setString: ns_string];
             }
         }

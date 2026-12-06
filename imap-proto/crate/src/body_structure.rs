@@ -29,7 +29,7 @@ named!(body_fields<BodyFields>, do_parse!(
     tag!(" ") >>
     transfer_encoding: body_encoding >>
     tag!(" ") >>
-    octets: number >>
+    octets: body_number >>
     (BodyFields { param, id, description, transfer_encoding, octets })
 ));
 
@@ -88,6 +88,27 @@ named!(body_encoding<ContentEncoding>, alt!(
     ), char!('"')) |
     map!(string_utf8, |enc| ContentEncoding::Other(enc))
 ));
+
+// Picacho patch 0013: body-fld-octets and body-fld-lines, which Outlook
+// sends as -1 where it doesn't know them (a part it describes without its
+// parts, such as `"multipart" "byteranges" ... "7BIT" -1`). RFC 3501's
+// number is unsigned, so upstream rejected the whole response; an unknown
+// count is read as 0. Only -1 means unknown: other negative numbers are
+// still refused.
+named!(body_number<u32>, alt!(
+    number |
+    unknown_count
+));
+
+// `-1`, not followed by another digit (Picacho patch 0013).
+fn unknown_count(i: &[u8]) -> nom::IResult<&[u8], u32> {
+    match i {
+        [b'-', b'1', next, ..] if !next.is_ascii_digit() => Ok((&i[2..], 0)),
+        // More may follow `-`, `-1` or nothing yet.
+        [] | [b'-'] | [b'-', b'1'] => Err(nom::Err::Incomplete(nom::Needed::Size(1))),
+        _ => Err(nom::Err::Error((i, nom::error::ErrorKind::Digit))),
+    }
+}
 
 named!(body_lang<Option<Vec<&str>>>, alt!(
     // body language seems to refer to RFC 3066 language tags, which should be ASCII-only
@@ -162,7 +183,7 @@ named!(body_type_text<BodyStructure>, do_parse!(
     tag!(" ") >>
     fields: body_fields >>
     tag!(" ") >>
-    lines: number >>
+    lines: body_number >>
     ext: body_ext_1part >>
     (BodyStructure::Text {
         common: BodyContentCommon {
@@ -196,7 +217,7 @@ named!(body_type_message<BodyStructure>, do_parse!(
     tag!(" ") >>
     body: body >>
     tag!(" ") >>
-    lines: number >>
+    lines: body_number >>
     ext: body_ext_1part >>
     (BodyStructure::Message {
         common: BodyContentCommon {
@@ -293,6 +314,30 @@ mod tests {
                 extension: None,
             }
         )
+    }
+
+    /// Picacho patch 0013: Outlook's -1 for a size or line count it
+    /// doesn't know, as in a multipart it describes as a single part.
+    #[test]
+    fn test_unknown_counts() {
+        assert_matches!(
+            body(br#"("multipart" "byteranges" ("boundary" "5CE2J7j04uDWc-7O9r7xJDxI") NIL NIL "7BIT" -1 NIL NIL NIL NIL)"#),
+            Ok((EMPTY, BodyStructure::Basic { common, other, .. })) => {
+                assert_eq!(common.ty.ty, "multipart");
+                assert_eq!(common.ty.subtype, "byteranges");
+                assert_eq!(other.octets, 0);
+            }
+        );
+        assert_matches!(
+            body(br#"("TEXT" "PLAIN" NIL NIL NIL "7BIT" -1 -1)"#),
+            Ok((EMPTY, BodyStructure::Text { other, lines: 0, .. })) => {
+                assert_eq!(other.octets, 0);
+            }
+        );
+        // Other negative counts aren't "unknown": still refused.
+        assert!(body(br#"("TEXT" "PLAIN" NIL NIL NIL "7BIT" -2 1)"#).is_err());
+        assert!(body(br#"("TEXT" "PLAIN" NIL NIL NIL "7BIT" -10 1)"#).is_err());
+        assert!(body(br#"("TEXT" "PLAIN" NIL NIL NIL "7BIT" 1 -15)"#).is_err());
     }
 
     #[test]
