@@ -1,7 +1,7 @@
 # gpui-mobile
 
 Upstream: [itsbalamurali/gpui-mobile](https://github.com/itsbalamurali/gpui-mobile)
-at commit `5f6afdb` (see `UPSTREAM`); its crates.io release only reserves
+at commit `391d8b5` (see `UPSTREAM`); its crates.io release only reserves
 the name. GPUI's platform for Android (wgpu over Vulkan, or GL ES) and iOS.
 License: Apache-2.0 (`LICENSE-APACHE`; upstream also offers GPL-3.0 and
 AGPL-3.0, in `crate/`). Copyright belongs to Balamurali Pandranki and the
@@ -12,12 +12,17 @@ gpui-mobile authors.
 
 ## Patches
 
-### 0001 gpui-pre 0.3.14
+### 0001 gpui-pre 0.3.16
 
-`Cargo.toml`. Upstream builds against gpui-pre 0.3.12 and wgpu 29; Picacho
-uses 0.3.14, the release gpui-component 0.11.0 pins, which builds without
-other changes. iOS takes wgpu 30, the version gpui-pre-wgpu builds its
-context from (its instance and surface are this crate's).
+`Cargo.toml`, `src/android/window.rs`, `src/ios/window.rs`, `src/ios/ffi.rs`
+and `src/ios/text_system.rs`. Upstream builds against gpui-pre 0.3.12 and
+wgpu 29; Picacho uses 0.3.16, the release gpui-component 0.13.0 pins. iOS
+takes wgpu 30, the version gpui-pre-wgpu builds its context from (its
+instance and surface are this crate's). For 0.3.16: the fallback atlases
+implement `remove_where` and `texture_bytes` (none: they keep no pixels);
+the default window iOS opens without an app callback is opened by the task
+`App::open_window` now returns, its error logged; iOS runs collect their
+glyphs in `ShapedGlyphs`.
 
 Remove when upstream builds against the gpui-pre release Picacho uses.
 
@@ -96,6 +101,18 @@ The app-wide lifecycle functions (`gpui_ios_did_become_active` and the
 rest) still work for a host with one window.
 
 Remove when upstream supports several windows on iOS.
+
+### 0006 accesskit 0.25
+
+`Cargo.toml` and `src/android/a11y.rs`. Upstream's Android accessibility
+adapter (AccessKit, for TalkBack and UiAutomator) takes accesskit_android
+0.7.5, on the accesskit 0.24 of gpui-pre 0.3.12. gpui-pre 0.3.16 is on
+accesskit 0.25, so this takes accesskit_android 0.10.0, whose `TreeUpdate`
+is the same type. 0.10.0 re-exports jni 0.22 rather than 0.21, so
+`install` and `describe_pending_exception` use jni 0.22's API (the
+crate's own `with_env` and `activity`).
+
+Remove with 0001, when upstream builds against gpui-pre 0.3.16.
 
 ## Upgrading
 

@@ -1,7 +1,7 @@
 # gpui-pre
 
-Upstream: [`gpui-pre`](https://crates.io/crates/gpui-pre) 0.3.14, a snapshot
-of Zed's `gpui` crate (zed@f126950) from
+Upstream: [`gpui-pre`](https://crates.io/crates/gpui-pre) 0.3.16, a snapshot
+of Zed's `gpui` crate (zed@344bcda) from
 [zed-industries/zed](https://github.com/zed-industries/zed).
 License: Apache-2.0 (`LICENSE-APACHE`). Copyright belongs to Zed Industries
 and the gpui authors.
@@ -53,7 +53,9 @@ node's direction is its style's, else its parent's, else (a node laid out
 on its own: a window's root, a list's item, a deferred element) the one it
 is drawn in, which `Window` keeps on a stack (`layout_direction`,
 `with_layout_direction`, restored for deferred draws). Nothing is kept
-while no element is right to left. `Interactivity` pushes an element's
+while no element is right to left. Taffy's nodes outlive a frame since
+0.3.16; the directions their styles chose are still recorded each frame
+they're requested, and dropped with the frame's absolute bounds. `Interactivity` pushes an element's
 direction for its prepaint and paint and, right to left, paints its style
 mirrored (`Style::mirror_horizontally`: borders, corner radii, shadow
 offsets, gradient angles). `Window::text_style` aligns text as laid out:
@@ -90,7 +92,7 @@ glyphs in the text's order (`paint_line`, `paint_line_background`).
 
 Tests in `src/elements/layout_direction_tests.rs` and
 `src/text_system/line_layout.rs` (a text system laying characters out with
-`unicode-bidi`, added as a dependency).
+`unicode-bidi`, added as a dependency, with its line in `Cargo.lock`).
 
 Remove when upstream has layout directions and wraps bidirectional text in
 logical order.
@@ -113,16 +115,17 @@ adds the child to that finished node. Tests: `synthetic_children_nest`,
 `synthetic_children_nest_only_under_their_own` (the crate's own tests don't
 build outside Zed's workspace; Picacho's test of its reader exercises them).
 
-`src/platform/test/window.rs`, `src/app/test_context.rs`: test windows keep
-the accessibility callbacks GPUI gives them (`a11y_init`), so a test can act
-as a screen reader: `VisualTestContext::simulate_a11y_activation`,
-`simulate_a11y_deactivation` and `simulate_a11y_action` (with the
-`TestWindow` methods behind them). Upstream's test windows ignored them, so
-no test could see a window's accessibility tree
-(`Window::debug_a11y_tree_json`) or act on it.
+`src/platform/test/window.rs`, `src/app/test_context.rs`: since 0.3.16
+upstream's test windows keep the accessibility callbacks GPUI gives them
+and a test can connect a screen reader
+(`VisualTestContext::simulate_accessibility_activation`), then see the
+window's accessibility tree (`Window::debug_a11y_tree_json`). This patch
+lets it act as one too: `VisualTestContext::simulate_a11y_deactivation` and
+`simulate_a11y_action` (with the `TestWindow` methods behind them), which
+call the kept callbacks as upstream's activation does.
 
-Remove when upstream nests synthetic children and its test windows can be
-made accessible.
+Remove when upstream nests synthetic children and its test windows can
+disconnect a screen reader and take its actions.
 
 ### 0004 Live regions
 
@@ -147,6 +150,18 @@ workspace, as 0003's; Picacho's `display::announce` tests read the live
 regions from a test window's accessibility tree).
 
 Remove when upstream's elements can set `live`.
+
+### 0005 Roboto in the fallback stack
+
+`TextSystem::new` (`src/text_system.rs`): Roboto, Android's system font,
+ends the fallback stack. A family not installed resolves through that
+stack, and GPUI panics when none of it is installed either: none of
+upstream's desktop families ships with Android, so the first lookup of a
+missing family (gpui-component's probe of the default monospace font
+included) brought Picacho down at start.
+
+Remove when upstream's stack has a family Android ships, or platforms set
+their own fallbacks.
 
 ## Upgrading
 
